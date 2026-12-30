@@ -123,6 +123,8 @@ header button{height:48px;min-width:48px;display:grid;place-items:center;color:#
 #radio{margin-top:26px}
 #stRow{display:flex;align-items:center;min-height:32px}
 #stRow .wave{width:21px;height:21px;margin-right:9px}
+#stPlace{font-size:12.5px;line-height:1.3;color:var(--dim);margin:-2px 0 4px 30px}
+#stPlace:empty{display:none}
 #stName{flex:1;min-width:0;font-weight:700;font-size:15.5px;line-height:1.25;overflow-wrap:anywhere}
 #live{color:var(--accent);font-size:12.5px;margin-left:10px}
 #stDist{font:12.5px var(--mono);color:#C4C7C1;margin-left:14px;white-space:nowrap}
@@ -263,6 +265,7 @@ details p{font-size:14.5px;line-height:1.45;color:var(--dim);margin-bottom:10px;
     <p id="story" class="wait" aria-live="polite"></p>
     <div id="radio">
       <div id="stRow"><svg class="i wave" aria-hidden="true"><use href="#w"/></svg><div id="stName" aria-live="polite"></div><span id="live" class="mono" hidden></span><span id="stDist"></span><button id="fav" hidden></button></div>
+      <div id="stPlace"></div>
       <div id="stNote" hidden></div>
       <div id="song" hidden><b></b><span></span></div>
       <button id="songHelpBtn" hidden>What’s playing? <svg class="i" aria-hidden="true"><use href="#r"/></svg></button>
@@ -446,8 +449,14 @@ function cyr(s){
   const K={а:"a",б:"b",в:"v",г:"g",ґ:"g",д:"d",е:"e",ё:"yo",є:"ye",ж:"zh",з:"z",и:"i",і:"i",ї:"yi",й:"y",к:"k",л:"l",м:"m",н:"n",о:"o",п:"p",р:"r",с:"s",т:"t",у:"u",ў:"u",ф:"f",х:"kh",ц:"ts",ч:"ch",ш:"sh",щ:"shch",ъ:"",ы:"y",ь:"",э:"e",ю:"yu",я:"ya",ә:"a",ғ:"gh",қ:"q",ң:"ng",ө:"o",ү:"u",ұ:"u",һ:"h"};
   return [...s].map(c=>{ const l=c.toLowerCase(); if(!(l in K)) return c; const t=K[l]; return c===l?t:t.charAt(0).toUpperCase()+t.slice(1); }).join("");
 }
+/* Hoechstens eine Anfrage je Sekunde an OpenStreetMap, ueber alle Stellen hinweg */
+let osmNext=0;
+async function osm(path,signal){
+  while(Date.now()<osmNext){ await sleep(osmNext-Date.now()); if(signal&&signal.aborted) return null; }
+  osmNext=Date.now()+1050; return get("https://nominatim.openstreetmap.org/"+path,{signal});
+}
 async function reverse(p,signal,find1){
-  const d=await get("https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom="+(find1||14)+"&accept-language=en&extratags=1&namedetails=1&lat="+p.lat+"&lon="+p.lon,{signal});
+  const d=await osm("reverse?format=jsonv2&zoom="+(find1||14)+"&accept-language=en&extratags=1&namedetails=1&lat="+p.lat+"&lon="+p.lon,signal);
   if(!d||d.error) return null;
   const a=d.address||{}, x=d.extratags||{}, at={lat:+d.lat,lon:+d.lon};
   const out={cc:(a.country_code||"").toUpperCase(),country:a.country||"",region:a.state||a.region||a.county||"",sub:a["ISO3166-2-lvl4"]||"",
@@ -457,7 +466,7 @@ async function reverse(p,signal,find1){
     out.place={...latinName(d),...at,d:km(p,at),kind:(d.addresstype||d.type||"").replace(/_/g," "),qid:out.qid};
   // Hof, Viertel oder Gewann mitten im Ort: der Ort selbst ist gemeint, mit seiner eigenen Lage und Entfernung
   const level=a.village?["village",13]:a.town?["town",12]:a.city?["city",10]:null;
-  if(level&&!settled&&!find1){ await sleep(1050); const t=signal&&signal.aborted?null:await reverse(p,signal,level[1]); if(t&&t.place&&t.place.d<25&&/village|town|city|municipality/.test(t.place.kind)) return {...t,region:out.region||t.region,sub:out.sub||t.sub}; out.town=latinName({name:a[level[0]],namedetails:{}}).name; }
+  if(level&&!settled&&!find1){ const t=signal&&signal.aborted?null:await reverse(p,signal,level[1]); if(t&&t.place&&t.place.d<25&&/village|town|city|municipality/.test(t.place.kind)) return {...t,region:out.region||t.region,sub:out.sub||t.sub}; out.town=latinName({name:a[level[0]],namedetails:{}}).name; }
   return out;
 }
 /* Sprache(n) der Gegend fuer Wikipedia */
@@ -650,16 +659,42 @@ function trusted(s){
   return true;
 }
 const nameKey=s=>norm(s).replace(/\b(radio|fm|am|live|online|the|hd|stream|mp3|aac|\d+k(bps)?)\b/g,"").replace(/\s+/g,"")||norm(s);
+/* Dublette nur, wenn gesichert: gleicher Stream, oder gleicher Name am selben Ort */
+const sameStation=(a,b)=>a.urls.some(u=>b.urls.some(v=>secure(u)===secure(v)))||(nameKey(a.name)===nameKey(b.name)&&km(a,b)<15);
+const addStreams=(to,from)=>from.urls.forEach(u=>{ if(!to.urls.includes(u)) to.urls.push(u); });
+/* Fernsehen: der Stream selbst traegt Bild (Codec, oder eine Datenrate, die kein Tonformat erreicht) UND der Eintrag nennt sich so. Eines allein genuegt nicht. */
+const isTV=s=>(/H\.?26[45]|HEVC|AV1|VP[89]/i.test(s.codec||"")||(/^(AAC\+?|MP3)$/i.test(s.codec||"")&&s.bitrate>1000&&s.bitrate<30000))
+  &&/tv\b|\btv|television|televisi[oó]n|televis[aã]o|fernseh|телеви|\b(720|1080)p\b/i.test([s.name,s.tags,(s.homepage||"").replace(/^https?:\/\/([^/]*).*$/,"$1")].join(" "));
+/* Passt der eingetragene Kartenpunkt zum eingetragenen Verwaltungsgebiet DES SENDERS? true / false / null = nicht entscheidbar */
+const areas={};
+async function area(cc,iso,state,signal){
+  const id=cc+"|"+iso+"|"+norm(state); if(areas[id]!==undefined) return areas[id];
+  const d=await osm("search?format=jsonv2&addressdetails=1&polygon_geojson=1&polygon_threshold=0.05&limit=5&accept-language=en&countrycodes="+cc.toLowerCase()+"&state="+encodeURIComponent(state),signal);
+  if(!Array.isArray(d)) return null;
+  const hits=d.filter(x=>x.category==="boundary"&&x.geojson&&/Polygon/.test(x.geojson.type)&&(iso||norm(x.name)===norm(state))&&Object.entries(x.address||{}).some(([k,v])=>(!iso||v===iso)&&x.place_rank<=2*+(/^ISO3166-2-lvl(\d+)$/.exec(k)||[])[1]));
+  const hit=iso||hits.length===1?hits[0]:null;      // ohne Kuerzel zaehlt nur ein eindeutiger Name
+  return areas[id]=hit?[].concat(...(hit.geojson.type==="Polygon"?[hit.geojson.coordinates]:hit.geojson.coordinates)):null;
+}
+async function fitsArea(s,signal){
+  if(!s.cc||!s.state) return null; const rings=await area(s.cc,s.iso,s.state,signal); if(!rings) return null;
+  const kx=Math.cos(s.lat*Math.PI/180); let odd=false, near=1e9;
+  for(const r of rings) for(let i=0,j=r.length-1;i<r.length;j=i++){
+    const [x1,y1]=r[j],[x2,y2]=r[i]; if((y1>s.lat)!==(y2>s.lat)&&s.lon<(x2-x1)*(s.lat-y1)/(y2-y1)+x1) odd=!odd;
+    const ax=(x1-s.lon)*kx, ay=y1-s.lat, dx=(x2-x1)*kx, dy=y2-y1, q=dx*dx+dy*dy, t=q?Math.max(0,Math.min(1,-(ax*dx+ay*dy)/q)):0;
+    near=Math.min(near,Math.hypot(ax+t*dx,ay+t*dy)*111.2); }
+  return odd||near<40;                       // Umriss ist vereinfacht, Sender stehen oft knapp jenseits der Grenze
+}
 const secure=u=>(u||"").replace(/^http:/i,"https:");
 async function stationsNear(p,signal){
-  let raw=[];
+  const all=new Map();                       // Treffer jedes gelungenen Umkreises bleiben, auch wenn ein groesserer ausfaellt
   for(const r of [250,800,2500,20040]){
     const d=await rb("/json/stations/search?has_geo_info=true&hidebroken=true&limit=4000&geo_lat="+p.lat+"&geo_long="+p.lon+"&geo_distance="+r*1000,signal);
     if(signal.aborted) return [];
-    raw=(d||[]).filter(s=>s.geo_lat!=null&&s.geo_long!=null&&(s.url_resolved||s.url)); if(raw.length>=25) break;
+    (d||[]).forEach(s=>{ if(s.geo_lat!=null&&s.geo_long!=null&&(s.url_resolved||s.url)&&!isTV(s)) all.set(s.stationuuid,s); });
+    if(all.size>=25||(!d&&all.size)) break;
   }
-  const list=raw.map(s=>({id:"r:"+s.stationuuid,name:(s.name||"").trim()||"Unnamed station",lat:s.geo_lat,lon:s.geo_long,d:km(p,{lat:s.geo_lat,lon:s.geo_long}),place:[s.state,countryName(s.countrycode)||s.country].filter(Boolean).join(", "),
-    urls:[s.url_resolved,s.url].filter(Boolean),ok:trusted(s),pop:s.clickcount||0}));
+  const list=[...all.values()].map(s=>({id:"r:"+s.stationuuid,name:(s.name||"").trim()||"Unnamed station",lat:s.geo_lat,lon:s.geo_long,d:km(p,{lat:s.geo_lat,lon:s.geo_long}),place:[s.state,countryName(s.countrycode)||s.country].filter(Boolean).join(", "),
+    state:(s.state||"").trim(),cc:s.countrycode||"",iso:/^[A-Z]{2}-\w{1,3}$/.test(s.iso_3166_2||"")?s.iso_3166_2:"",urls:[...new Set([s.url_resolved,s.url].filter(Boolean))],ok:trusted(s),pop:s.clickcount||0}));
   return arrange(list);
 }
 /* Doppelte Eintraege desselben Senders werden zu Ersatz-Streams; dann zaehlt nur noch die Luftlinie */
@@ -668,8 +703,8 @@ function arrange(list){
   const seen=new Map(), out=[];
   for(const s of list){
     if(s.city){ out.push(s); continue; }
-    const k=nameKey(s.name), e=(seen.get(k)||[]).find(x=>km(x,s)<60);
-    if(e){ s.urls.forEach(u=>{ if(!e.urls.includes(u)) e.urls.push(u); }); continue; }
+    const k=nameKey(s.name), e=(seen.get(k)||[]).find(x=>sameStation(x,s));
+    if(e){ addStreams(e,s); continue; }
     seen.set(k,(seen.get(k)||[]).concat(s)); out.push(s);
   }
   return out;
@@ -683,6 +718,9 @@ async function openCity(c,p,signal){
   return out;
 }
 const gardenStation=(cid,name,c,p)=>({id:"g:"+cid,name,lat:c.lat,lon:c.lon,d:km(p,c),place:[c.cityName||c.title||c.name0||"",c.country].filter(Boolean).join(", "),urls:[GARDEN+"listen/"+cid+"/channel.mp3"],ok:true,near:true});
+
+/* Entfernung nur nennen, wo der Ort nicht widerspruechlich ist; "≈" = Stadtmitte oder unbestaetigter Eintrag */
+const farText=s=>!s||s.ok===false?"":(s.d>=1&&(s.near||!s.sure)?"≈ ":"")+dist(s.d);
 
 const player=$("player");
 const SILENCE="data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQIAAACAgA==";
@@ -700,17 +738,29 @@ class Tuner{
     if(keep){ const i=this.queue.findIndex(s=>s.id===keep.id); let s=i>=0?this.queue.splice(i,1)[0]:null;
       if(!s&&keep.id[0]==="g") s={...gardenStation(keep.id.slice(2),keep.name,{lat:keep.lat,lon:keep.lon,cityName:keep.place,country:""},p)};
       if(!s&&keep.id[0]==="r"){ const d=await rb("/json/stations/byuuid/"+keep.id.slice(2),this.signal), q=d&&d[0]; if(q) s={id:keep.id,name:q.name,lat:keep.lat,lon:keep.lon,d:km(p,keep),place:keep.place,urls:[q.url_resolved,q.url].filter(Boolean),ok:true}; }
-      if(s) this.queue.unshift(s); }
+      if(s){ s.pinned=true; this.queue.unshift(s); } }
     await this.settle();
     if(this.signal.aborted) return;
     if(this.state==="searching") this.set(this.current?"idle":"none");
   }
   /* Naechster Eintrag ist eine Stadt? Dann erst jetzt ihre Sender holen und einsortieren */
-  async settle(){
-    while(this.current&&this.current.city&&!this.signal.aborted){
-      const c=this.queue.splice(this.at,1)[0], st=await openCity(c,this.find.p,this.signal);
-      const known=new Set(this.queue.filter(s=>!s.city&&km(s,c)<60).map(s=>nameKey(s.name)));
-      this.queue.splice(this.at,0,...st.filter(s=>!known.has(nameKey(s.name)))); }
+  settle(){ return this.settling=this.settling||this.sortOut().finally(()=>this.settling=null); }
+  async sortOut(){
+    while(this.current&&!this.signal.aborted){
+      const s=this.current;
+      if(s.city){
+        this.queue.splice(this.at,1); const st=await openCity(s,this.find.p,this.signal), fresh=[];
+        for(const n of st){                  // der naehere Eintrag bleibt vorn, ein gesicherter Doppelgaenger gibt ihm nur seinen Stream
+          if(this.queue.slice(0,this.at).some(o=>!o.city&&sameStation(o,n))) continue;
+          for(let i=this.queue.length-1;i>=this.at;i--){ const o=this.queue[i]; if(!o.city&&!o.pinned&&sameStation(o,n)){ addStreams(n,o); this.queue.splice(i,1); } }
+          fresh.push(n); }
+        this.queue.splice(this.at,0,...fresh); continue; }
+      if(s.checked||s.pinned||s.ok===false||s.id[0]!=="r") return;
+      const fits=await fitsArea(s,this.signal); if(this.signal.aborted) return; s.checked=true; s.sure=fits===true;
+      if(fits!==false) return;
+      s.ok=false; this.queue.splice(this.queue.indexOf(s),1);      // Angaben widersprechen sich: ungeklaert, darum hinter alle anderen
+      const i=this.queue.findIndex((o,k)=>k>=this.at&&o.ok===false&&o.d>s.d); this.queue.splice(i<0?this.queue.length:i,0,s);
+    }
   }
   attempt(url,limit){                       // LIVE heisst: der Ton laeuft wirklich weiter
     return new Promise(res=>{
@@ -918,7 +968,7 @@ async function land(find){
 const BUILT=/\b(heritage|site|station|school|church|museum|railway|line|power|plant|airport|stadium|bridge|tunnel|hotel|hospital|university|line|company|factory|monument|memorial|kirke|kirche|stasjon|kraftstasjon|building|house)\b/i;
 /* Name und Lage; faellt Nominatim aus oder schweigt, sucht Wikidata weiter hinaus. Der Punkt bleibt stehen. */
 async function resolvePlace(find,signal){
-  const lang=LANG[find.cc]; find.items=[]; find.itemsDone=null;
+  const lang=LANG[find.cc]; find.items=[]; find.itemsDone=null; find.firstArticle=new Promise(r=>find.gotArticle=r);
   const first=around(find.p,4,lang,signal), rev=await reverse(find.p,signal);
   if(signal.aborted) return;
   if(rev){ if(rev.cc&&(!find.cc||borders(rev.cc,find.p))){ find.cc=rev.cc; find.country=countryName(rev.cc)||rev.country; } find.region=rev.region; find.sub=rev.sub; find.pop=rev.place&&rev.place.qid?rev.pop:null; find.ele=rev.place?rev.ele:null; if(!find.place) find.place=rev.place; }
@@ -927,7 +977,7 @@ async function resolvePlace(find,signal){
   const grow=(async()=>{
     for(const r of [4,15,60,200,600]){
       const got=await(r===4?first:around(find.p,r,lang,signal)); if(signal.aborted) return;
-      if(got.length>=find.items.length) find.items=got;
+      if(got.length>=find.items.length) find.items=got; if(find.items.some(i=>i.arts.length)) find.gotArticle();
       if(!find.place){ const all=got.filter(i=>i.name&&/\p{Script=Latin}/u.test(i.name)&&!JUNK_NAME.test(i.name)&&norm(i.name)!==norm(find.region)&&norm(i.name)!==norm(find.country)), h=all.find(i=>!BUILT.test(i.name)&&i.d<all[0].d+5)||all[0]; if(h) find.place={name:h.name,local:"",lat:h.lat,lon:h.lon,d:h.d,kind:"",qid:h.qid}; }
       if(waiting&&find.place) waiting();
       if(find.photoStep) await find.photoStep(r);
@@ -940,6 +990,7 @@ async function resolvePlace(find,signal){
 async function enrich(find,place,signal){
   const photos=[]; let lead; const leadReady=new Promise(r=>lead=r);
   const add=async list=>{
+    list=list.filter(f=>!photos.some(o=>o.file===f.file));      // jeder Suchkreis bringt die nahen Bilder erneut mit
     const wish=find.photo&&list.find(f=>f.file===find.photo);
     for(let pass=0;pass<4&&photos.length<8;pass++){
       const got=await pickPhotos(list,photos,signal,pass>0); if(signal.aborted||cur!==find) return;
@@ -951,12 +1002,13 @@ async function enrich(find,place,signal){
   const first=(async()=>{ if(find.photo) await add(readPhotos(await get(COMMONS+"titles="+encodeURIComponent("File:"+find.photo),{signal}),find.p,find.place,{[find.photo]:{name:"",lat:find.p.lat,lon:find.p.lon}}).map(f=>({...f,title:f.title||f.file.replace(/\.\w+$/,"")})));
     await add(await commonsNear(find.p,find.p,find.place,signal)); find.enoughPhotos=photos.length>=3; })();
   let chain=first;
-  find.photoStep=r=>chain=chain.then(async()=>{ if(signal.aborted||photos.length>=3||r>200) return; await add(await commonsFiles(find.items,find.p,find.place,signal)); find.enoughPhotos=photos.length>=3; });
+  find.photoStep=r=>chain=chain.then(async()=>{ if(signal.aborted||photos.length>=3||(r>200&&photos.length)) return; await add(await commonsFiles(find.items,find.p,find.place,signal)); find.enoughPhotos=photos.length>=3; });
+  if(find.items.length) find.photoStep(0);     // was die Ortssuche vor der Animation schon fand
   await place; if(signal.aborted) return;
   if(find.place&&find.place.d>3&&find.place.d<200) chain=chain.then(async()=>{ if(!signal.aborted&&photos.length<3) await add(await commonsNear(find.place,find.p,find.place,signal)); });
   (async()=>{ await find.itemsDone; await chain; if(!signal.aborted&&!photos.length){ showPhotos(find,[]); lead(null); } })();
   // Geschichte wartet nur kurz auf mehr Umgebung und das Leitmotiv, nie auf das Radio
-  await Promise.race([find.itemsDone,(async()=>{ while(!find.items.some(i=>i.arts.length)) await sleep(250); await sleep(1500); })(),sleep(16000)]);
+  await Promise.race([find.itemsDone,find.firstArticle.then(()=>sleep(1500)),sleep(16000)]);
   const hint=await Promise.race([leadReady,sleep(2000)]); if(signal.aborted) return;
   const items=find.items, data=await gather(find,items,signal,hint?norm(hint.title).split(" ").slice(0,3).join(" "):""), st=await tellStory(find,data,signal); if(signal.aborted) return;
   find.data=data; find.story=st?st.text:observe(find,items); find.source=st&&st.j; find.storyNote=st?st.note:"Measured from the coordinates";
@@ -1014,11 +1066,11 @@ const wiki=j=>"https://"+j.lang+".wikipedia.org/wiki/"+encodeURIComponent(j.titl
 function showStory(find){ if(cur!==find) return; $("story").className=""; $("story").textContent=find.story; }
 function showRadio(t,x){
   if(!t||(cur&&cur.tuner!==t)) return; const s=t.current&&!t.current.city?t.current:null, st=t.state, on=st==="live", busy=st==="connecting", dead=st==="failed"||st==="none";
-  const word=on?"Pause":busy?"Cancel":dead?"Retry":"Listen live", ic=icon(on||busy?"pause":"play"), far=s?(s.near&&s.d>=1?"≈ ":"")+dist(s.d):"";
+  const word=on?"Pause":busy?"Cancel":dead?"Retry":"Listen live", ic=icon(on||busy?"pause":"play"), far=farText(s);
   $("live").hidden=!on&&!busy; $("live").textContent=on?"Live":x.again?"Reconnecting":"Connecting"; $("live").style.color=on?"":"var(--dim)";
   $("stName").textContent=dead?(st==="none"?"No station found right now":"No station answered"):s?s.name:"Finding the nearest station…"; $("stDist").textContent=dead?"":far;
-  const note=st==="failed"?(x.lost?"The signal dropped.":"Several stations stayed silent. Retry continues the search."):st==="none"?"The station directories did not answer.":s&&s.ok===false?"This station’s location is only an estimate.":"";
-  $("stNote").textContent=note; $("stNote").hidden=!note;
+  const note=st==="failed"?(x.lost?"The signal dropped.":"Several stations stayed silent. Retry continues the search."):st==="none"?"The station directories did not answer.":s&&s.ok===false?"This station’s location is unconfirmed.":"";
+  $("stPlace").textContent=!dead&&s&&s.ok!==false?s.place:""; $("stNote").textContent=note; $("stNote").hidden=!note;
   $("listen").disabled=$("fPlay").disabled=st==="searching"; $("listen").innerHTML=ic+word; $("fPlay").innerHTML=ic; $("fPlay").setAttribute("aria-label",word);
   $("fName").textContent=$("stName").textContent; $("fInfo").textContent=[on?"LIVE":busy?"CONNECTING":"",dead?"":far].filter(Boolean).join("   /   ");
   $("fav").hidden=!on; if(s) setFav(s);
@@ -1083,7 +1135,7 @@ async function drawCard(find){
   x.fillStyle="#F4F3EA"; font(64,700,"Grotesk"); for(const l of wrapText(x,find.place?find.place.name:find.country,W-2*M,1)){ x.fillText(l,M,y); y+=52; }
   x.fillStyle="#A9AFAC"; font(29); x.fillText(find.country,M,y); x.fillStyle="#FFA755"; font(27,400,"DMMono"); const cw=x.measureText(point2text(find.p)).width; x.fillText(point2text(find.p),W-M-cw,y); y+=62;
   if(find.story){ x.fillStyle="#F4F3EA"; font(35); for(const l of wrapText(x,find.story,W-2*M,5)){ x.fillText(l,M,y); y+=48; } }
-  const s=find.tuner.current; y=Math.max(y+14,H-172); x.fillStyle="#A9AFAC"; font(27); if(s&&!s.city) x.fillText(wrapText(x,"Nearest station: "+s.name+", "+dist(s.d)+" away",W-2*M,1)[0],M,Math.min(y,H-150));
+  const s=find.tuner.current; y=Math.max(y+14,H-172); x.fillStyle="#A9AFAC"; font(27); if(s&&!s.city) x.fillText(wrapText(x,"Nearest station: "+s.name+(farText(s)?", "+farText(s)+" away":""),W-2*M,1)[0],M,Math.min(y,H-150));
   font(20); wrapText(x,"Photo: "+f.title.slice(0,60)+(f.d>=1?", "+dist(f.d)+" from the point":"")+", by "+f.artist+", "+f.license+", cropped and colour-adjusted."+(find.source?" Text: Wikipedia, "+find.source.title+", CC BY-SA 4.0.":""),W-2*M-330,3).forEach((l,i)=>x.fillText(l,M,H-92+i*27));
   x.fillStyle="#FFA755"; font(27,700,"Grotesk"); const a=x.measureText(APP_NAME).width; x.fillText(APP_NAME,W-M-a,H-40);
   try{ return await new Promise(r=>c.toBlob(r,"image/jpeg",.9)); }catch(e){ return null; }
@@ -1091,7 +1143,7 @@ async function drawCard(find){
 let cardJob=0;
 async function prepareCard(find){ const j=++cardJob, photo=find.photo, blob=await drawCard(find); if(j===cardJob&&cur===find) find.card=blob&&{blob,photo}; }
 $("share").onclick=async()=>{
-  const f=cur; if(!f) return; const url=linkFor(f), s=f.tuner.current, text=(f.place?f.place.name+", ":"")+f.country+" ("+point2text(f.p)+")"+(f.story?"\n"+f.story:"")+(s&&!s.city?"\nNearest station: "+s.name+", "+dist(s.d):"");
+  const f=cur; if(!f) return; const url=linkFor(f), s=f.tuner.current, text=(f.place?f.place.name+", ":"")+f.country+" ("+point2text(f.p)+")"+(f.story?"\n"+f.story:"")+(s&&!s.city?"\nNearest station: "+s.name+(farText(s)?", "+farText(s):""):"");
   const card=f.card&&f.card.photo===f.photo?f.card.blob:null, file=card&&new File([card],"postcard.jpg",{type:"image/jpeg"});
   if(navigator.share){ try{ const d={title:APP_NAME,text,url}; if(file&&navigator.canShare&&navigator.canShare({...d,files:[file]})) d.files=[file]; await navigator.share(d); return; }catch(e){ if(e.name==="AbortError") return; } }
   const im=$("cardImg"); if(im.src.startsWith("blob:")) URL.revokeObjectURL(im.src); im.hidden=!card; if(card) im.src=URL.createObjectURL(card); $("save").hidden=!card; $("shareNote").textContent=""; $("shareBox").dataset.url=url; $("shareBox").showModal();
