@@ -464,7 +464,7 @@ async function osm(path,signal){
 }
 /* Was fuer ein Ort ist das? Aus OpenStreetMap-Art oder Wikidata-Klassen; unklar bleibt leer */
 const KINDS=["ghost town","abandoned village","hamlet","village","town","city","isolated dwelling","farm","neighbourhood","settlement","commune","comune","municipality","lake","reservoir","river","stream","creek","waterfall","spring","mountain range","mountain","volcano","hill","ridge","valley","canyon","gorge","desert","dune","glacier","plateau","island","archipelago","peninsula","bay","strait","cape","beach","wetland","swamp","oasis","forest","cave","national park","nature reserve","protected area","bridge","dam","castle","monastery","church","mosque","temple","lighthouse","fort"];
-function kindOf(t){ t=" "+(t||"").toLowerCase().replace(/[_|]/g," ")+" "; t=t.replace(/ peak /g," mountain ").replace(/ (suburb|quarter|neighborhood) /g," neighbourhood "); return KINDS.find(k=>t.includes(" "+k+" "))||""; }
+function kindOf(t){ t=" "+(t||"").toLowerCase().replace(/[_|]/g," ")+" "; t=t.replace(/ peak /g," mountain ").replace(/ (suburb|quarter|neighborhood) /g," neighbourhood ").replace(/ unincorporated community /g," settlement "); return KINDS.find(k=>t.includes(" "+k+" "))||""; }
 const SETTLED=/^(hamlet|village|town|city|isolated dwelling|farm|neighbourhood|settlement|commune|comune|municipality|ghost town|abandoned village)$/;
 const LANDFORM=/^(lake|reservoir|river|stream|creek|waterfall|spring|mountain range|mountain|volcano|hill|ridge|valley|canyon|gorge|desert|dune|glacier|plateau|island|archipelago|peninsula|bay|strait|cape|beach|wetland|swamp|oasis|forest|cave|national park|nature reserve|protected area)$/;
 const ADMIN=/\b(district|raion|okrug|okrugi|county|province|oblast|region|department|canton|prefecture|governorate|subdistrict|administrative|territorial|constituency|census)\b|округ|район|область|ауданы|аудан/i;
@@ -514,6 +514,9 @@ async function around(p,radius,lang,signal){
 const NOT_PHOTO=/\b(maps?|karte|mapa|carte|coat of arms|wappen|flag|locator|logo|plan|diagram|chart|graph|seal|siegel|sign|signage|orthophoto|scan|page|book|newspaper|document|manuscript|stamp|banknote|coin|poster|specimen|holotype|artifact|fossil|skeleton|screenshot|drawing|painting|engraving|lithograph|sketch|illustration|infobox|portrait|selfie|headshot|grave|headstone|tombstone|plaque|microscope)\b|карта|герб|\.(svg|png|gif|tiff?|pdf|djvu)$/i;
 const SATELLITE=/satellit|sentinel-|landsat|copernicus|\biss\d*\b|space station|from space|worldview|modis|planet ?labs|maxar|quickbird|ikonos|\baster\b|earth observation|remote sensing|\besa\b|\bnasa\b|\borbit/i;
 const MACRO=/\b(insecta?|butterfly|beetle|moth|spider|bee|wasp|larva|caterpillar|dragonfly|flower|blossom|blüte|plant|fungus|mushroom|lichen|leaf|flora|fauna|species|weevil|snail|cactus|orchid|bird|aves|iNaturalist|herbarium)\b/i;
+/* Menschen im Mittelpunkt: kein Bild vom Ort */
+const PERSON=/\b(works|working) (on|at) (his|her)\b|\b(from|at|in|with) (his|her) (home|house|office|desk|studio|wife|husband|family|computer|laptop)\b|\b(posing|poses|speaks|speaking at|giving a (talk|speech)|interview(ed|ing)?|himself|herself|laptop|biography)\b/i;
+const BORN=/\b\d{4} births\b|\bliving people\b|\b(men|women|people) (of|from) \b/i;
 const SCENE=/\b(view|panorama|landscape|street|village|town|square|market|river|lake|mountains?|valley|bridge|harbou?r|coast|beach|desert|dunes?|forest|church|mosque|temple|monastery|castle|fort|workshop|boats?|houses?|farm|fields?|canyon|waterfall|island|glacier|steppe|dorf|blick|ansicht|gasse|platz|rue|vue|calle|plaza|vista|pueblo|vila|rua|praia|serra|montagne|ville)\b|вид|река|озеро|село|гора/i;
 const AIR=/aerial|luftbild|drone|from the air|airplane|bird'?s.eye|vue a[ée]rienne/i;
 const FREE=/^(cc[ -]?(by|0|zero|pd)|public domain|pd\b|attribution|copyrighted free use|no restrictions|gfdl|fal\b|free art|ogl|open government|kogl|ccby|odbl)/i;
@@ -527,7 +530,7 @@ function readPhotos(d,p,place,known){
     const m=i.extmetadata||{}, val=k=>m[k]?plain(String(m[k].value)):"";
     const file=q.title.replace(/^[^:]+:/,""), title=file.replace(/\.\w{3,4}$/,"").replace(/_/g," "), desc=val("ImageDescription"), all=[title,desc,val("Categories"),val("Credit")].join(" ");
     const license=val("LicenseShortName");
-    if(!FREE.test(license)||m.NonFree||NOT_PHOTO.test(title+" ."+file.split(".").pop())||SATELLITE.test(all)||MACRO.test(title+" "+desc)||NOT_PHOTO.test(desc.slice(0,160))) continue;
+    if(!FREE.test(license)||m.NonFree||NOT_PHOTO.test(title+" ."+file.split(".").pop())||SATELLITE.test(all)||MACRO.test(title+" "+desc)||PERSON.test(title+". "+desc)||BORN.test(val("Categories"))||NOT_PHOTO.test(desc.slice(0,160))) continue;
     const ar=i.width/i.height; if(Math.max(i.width,i.height)<900||ar<.55||ar>2.6) continue;
     const k=known&&known[file]; const g=q.coordinates&&q.coordinates[0];
     const at=g?{lat:g.lat,lon:g.lon}:k&&k.lat!=null?{lat:k.lat,lon:k.lon}:null; if(!at&&!k) continue;
@@ -586,6 +589,11 @@ async function commonsFiles(items,p,place,signal){
   return readPhotos(await get(COMMONS+"titles="+encodeURIComponent(t.map(x=>"File:"+x).join("|")),{signal}),p,place,known);
 }
 
+/* Gehoert das Bild zum genannten Ort? Hoechstens 5 km vom Punkt oder 3 km vom Ortszentrum. */
+const isLocal=(f,find)=>f.d!=null&&f.d<=5||!!(f.at&&find.place&&find.place.d<=FAR&&km(find.place,f.at)<=3);
+const fromHere=(f,find)=>f.file===find.photo||isLocal(f,find);
+/* Ersatz aus der Umgebung: bei einem genannten Ort nur nah, in leerem Land auch weiter */
+const nearEnough=(f,find)=>f.d!=null&&f.d<=(find.place&&find.place.d<=FAR?15:60);
 /* Keine Bilder mit Ortsangabe: gezielt nach Motiven der Gegend fragen, auch nach Fotos ohne GPS */
 async function commonsHunt(find,p,signal){
   const reg=find.region||find.country, c=find.items.filter(i=>i.qid&&!i.admin&&(LANDFORM.test(i.kind)||i.qid===(find.place||{}).qid)&&i.d<Math.max(60,(find.place?find.place.d:0)+30)).sort((a,b)=>(a.d-Math.log2(1+a.links)*4)-(b.d-Math.log2(1+b.links)*4)).slice(0,3), out=[];
@@ -708,7 +716,7 @@ async function tellStory(find,data,signal,photos){
 /* Kein Beleg gefunden: eine nachrechenbare Beobachtung statt erfundener Fuelle */
 function observe(find,items){
   const pl=find.place, a=[], an=k=>(/^[aeiou]/.test(k)?"an ":"a ")+k, f=items.filter(i=>LANDFORM.test(i.kind)&&i.name&&(!pl||i.qid!==pl.qid)).sort((x,y)=>x.d-y.d)[0];
-  if(f) a.push(f.name.split(/[,(]/)[0].trim()+(norm(f.name.split(/[,(]/)[0]).includes(f.kind)?"":", "+an(f.kind)+",")+" lies "+(f.d<1?"less than 1 km":dist(f.d))+" from your point.");
+  if(f) a.push(f.name.split(/[,(]/)[0].trim()+(norm(f.name.split(/[,(]/)[0]).includes(f.kind)?"":", "+an(f.kind==="river"&&/\b(branch|creek|brook|run)$/i.test(f.name.split(/[,(]/)[0].trim())?"stream":f.kind)+",")+" lies "+(f.d<1?"less than 1 km":dist(f.d))+" from your point.");
   const big=items.filter(i=>i.links>=15&&i.name&&SETTLED.test(i.kind)&&(!pl||i.name!==pl.name)).sort((x,y)=>x.d-y.d)[0];
   if(big&&!f) a.push("The closest widely documented spot we found is "+big.name.split(",")[0]+", "+dist(big.d)+" away.");
   if(!a.length) a.push("This point lies "+dist(Math.abs(find.p.lat)*111.2)+" "+(find.p.lat>=0?"north":"south")+" of the equator.");
@@ -1078,26 +1086,30 @@ async function resolvePlace(find,signal){
   if(!find.place) await Promise.race([grow,new Promise(r=>waiting=r)]);
 }
 async function enrich(find,place,signal){
-  const photos=[]; let lead; const leadReady=new Promise(r=>lead=r);
-  const add=async list=>{
+  const photos=[]; let lead, reserve=[]; const leadReady=new Promise(r=>lead=r);
+  const add=async(list,away)=>{
+    if(!away){ const all=[...new Map(reserve.concat(list).map(f=>[f.file,f])).values()]; list=all.filter(f=>fromHere(f,find)); reserve=all.filter(f=>!fromHere(f,find)); }      // Bilder von anderswo warten, bis klar ist, dass es hier keine gibt
     for(const f of list){ const o=photos.find(o=>o.file===f.file&&!o.at&&f.at); if(o){ Object.assign(o,{at:f.at,d:f.d,cam:f.cam,known:f.known}); if(o.motif===null) o.motif=undefined; if(cur===find) setPhoto(true); } }      // geteiltes Foto ohne GPS: Lage nachtragen, nie den Wurfpunkt einsetzen
     list=list.filter(f=>!photos.some(o=>o.file===f.file));      // jeder Suchkreis bringt die nahen Bilder erneut mit
     const wish=find.photo&&list.find(f=>f.file===find.photo);
-    for(let pass=0;pass<4&&photos.length<8;pass++){
+    for(let pass=0;pass<4&&photos.length<(away?3:8);pass++){
       const got=await pickPhotos(list,photos,signal,pass>0); if(signal.aborted||cur!==find) return;
       if(wish&&!pass&&!photos.includes(wish)){ await(wish.job=wish.job||inspect(wish,signal)); const i=got.indexOf(wish); if(i>=0) got.splice(i,1); got.unshift(wish); if(signal.aborted) return; }
-      if(got.length){ photos.push(...got); showPhotos(find,photos); lead(photos[0]); }
+      if(got.length){ if(away) got.splice(3-photos.length).length; photos.push(...got); showPhotos(find,photos); lead(photos[0]); }
       if(pass){ if(photos.length>=3) break; list=list.filter(f=>!f.job); if(!list.length) break; }      // Rest erst, wenn noch wenig da ist
     }
   };
   const first=(async()=>{ if(find.photo) await add(readPhotos(await get(COMMONS+"titles="+encodeURIComponent("File:"+find.photo),{signal}),find.p,find.place,{[find.photo]:{name:""}}).map(f=>({...f,title:f.title||f.file.replace(/\.\w+$/,"")})));
     await add(await commonsNear(find.p,find.p,find.place,signal)); find.enoughPhotos=photos.length>=3; })();
+  const named=()=>find.place&&find.place.d<=FAR;
+  const spare=async()=>{ if(signal.aborted||photos.length) return; const l=reserve.filter(f=>nearEnough(f,find)); await add(l,true); };
   let chain=first;
-  find.photoStep=r=>chain=chain.then(async()=>{ if(signal.aborted||photos.length>=3||(r>200&&photos.length)) return; await add(await commonsFiles(find.items,find.p,find.place,signal)); find.enoughPhotos=photos.length>=3; });
+  find.photoStep=r=>chain=chain.then(async()=>{ if(signal.aborted||photos.length>=3||(r>200&&photos.length)) return; await add(await commonsFiles(find.items,find.p,find.place,signal)); if(r>=15&&named()) await spare(); find.enoughPhotos=photos.length>=3; });      // der Ersatzkreis von 15 km ist damit abgesucht
   if(find.items.length) find.photoStep(0);     // was die Ortssuche vor der Animation schon fand
   await place; if(signal.aborted) return;
+  chain=chain.then(()=>signal.aborted?0:add([]));      // jetzt ist der Ort bekannt
   if(find.place&&find.place.d>3&&find.place.d<200) chain=chain.then(async()=>{ if(!signal.aborted&&photos.length<3) await add(await commonsNear(find.place,find.p,find.place,signal)); });
-  (async()=>{ await find.itemsDone; await chain; if(!signal.aborted&&!photos.length) await add(await commonsHunt(find,find.p,signal)); if(!signal.aborted&&!photos.length){ showPhotos(find,[]); lead(null); } })();
+  (async()=>{ await find.itemsDone; await chain; await spare(); if(!signal.aborted&&!photos.length){ await add(await commonsHunt(find,find.p,signal)); await spare(); } if(!signal.aborted&&!photos.length){ showPhotos(find,[]); lead(null); } })();
   // Geschichte wartet nur kurz auf mehr Umgebung und das Leitmotiv, nie auf das Radio
   await Promise.race([find.itemsDone,find.firstArticle.then(()=>sleep(1500)),sleep(16000)]);
   await Promise.race([leadReady,sleep(6000)]); if(signal.aborted) return; await sleep(photos.length===1?700:0); if(signal.aborted) return;
@@ -1133,14 +1145,14 @@ function showPhotos(find,list){
   }
   if(!find.photoSeen){ photoIndex=0; strip.scrollLeft=0; find.photoSeen=true; } $("openFull").hidden=false; setPhoto(true);
 }
-const caption=(f,max=80)=>{ const m=motifOf(f,cur&&cur.items||[]); let t=m?m.name.split(",")[0]:f.title; if(t.length>max) t=t.slice(0,max).trimEnd()+"…"; return t+(f.d==null||f.d<1?"":f.cam?" · taken "+dist(f.d)+" away":" · "+dist(f.d)+" away"); };
+const caption=(f,max=80,short)=>{ const m=motifOf(f,cur&&cur.items||[]); let t=m?m.name.split(",")[0]:f.title; if(t.length>max) t=t.slice(0,max).trimEnd()+"…"; return cur&&f.d!=null&&!isLocal(f,cur)?(f.d<=15?"Nearby, ":"")+dist(f.d)+" away · "+t:t+(f.d==null||f.d<1?"":f.cam&&!short?" · taken "+dist(f.d)+" away":" · "+dist(f.d)+" away"); };
 const photoWhere=f=>f.d==null?"":f.cam?", taken "+dist(f.d)+" from your point":", subject "+dist(f.d)+" from your point";
 function setPhoto(force){
   if(!cur||!cur.photos||!cur.photos.length) return; const n=cur.photos.length, i=Math.max(0,Math.min(n-1,Math.round(strip.scrollLeft/Math.max(1,strip.clientWidth))));
   if(i===photoIndex&&!force) return; photoIndex=i; const f=cur.photos[i]; cur.photo=f.file;
   document.querySelectorAll(".dots").forEach(d=>d.replaceChildren(...(n>1?cur.photos.map((_,k)=>el("i",{className:k===i?"on":""})):[])));
   document.querySelector(".arrow.l").hidden=i===0; document.querySelector(".arrow.r").hidden=i>=n-1;
-  $("capText").textContent=caption(f,f.d>=1?20:36); $("chip").hidden=n<2&&!(f.d>=1)&&!f.motif; showStory(cur); $("fCapText").textContent=caption(f)+". Photo: "+(f.motif?f.title.slice(0,60)+", ":"")+f.artist+", "+f.license;
+  $("capText").textContent=caption(f,f.d>=1?20:36,n>3); $("chip").hidden=n<2&&!(f.d>=1)&&!f.motif; showStory(cur); $("fCapText").textContent=caption(f)+". Photo: "+(f.motif?f.title.slice(0,60)+", ":"")+f.artist+", "+f.license;
   clearTimeout(setPhoto.t); setPhoto.t=setTimeout(()=>{ if(cur){ remember(cur); prepareCard(cur); } },500);
 }
 function go(d){ strip.scrollTo({left:(photoIndex+d)*strip.clientWidth,behavior:REDUCED?"auto":"smooth"}); }
@@ -1233,8 +1245,10 @@ async function drawCard(find,S){
   if(f.look){ const L=f.look,d=x.getImageData(0,0,W,ph),a=d.data,s=L.s,q=L.w,cl=v=>v<0?0:v>255?255:v;      // gleiche Rechenschritte wie der CSS-Filter
     for(let i=0;i<a.length;i+=4){ let r=cl((cl(a[i]*L.b)-127.5)*L.c+127.5),g=cl((cl(a[i+1]*L.b)-127.5)*L.c+127.5),b=cl((cl(a[i+2]*L.b)-127.5)*L.c+127.5); const y=.213*r+.715*g+.072*b; r=cl(y+(r-y)*s);g=cl(y+(g-y)*s);b=cl(y+(b-y)*s);
       a[i]=r+q*(.393*r+.769*g+.189*b-r); a[i+1]=g+q*(.349*r+.686*g+.168*b-g); a[i+2]=b+q*(.272*r+.534*g+.131*b-b); } x.putImageData(d,0,0); }
+  const elsewhere=f.d!=null&&!isLocal(f,find)?caption(f,40):"";
   const font=(z,wt,face)=>x.font=(wt||400)+" "+z+"px "+(face||"DMSans")+",'Segoe UI',Roboto,Arial,sans-serif", M=64; let y=ph+80; x.textBaseline="alphabetic";
   const fit=(t,w)=>{ if(x.measureText(t).width<=w) return t; while(t.length>1&&x.measureText(t+"…").width>w) t=t.slice(0,-1); return t.trimEnd()+"…"; };
+  if(elsewhere){ font(28,500); const t=fit(elsewhere,W-2*M-40), w=x.measureText(t).width; x.fillStyle="rgba(21,25,27,.82)"; x.fillRect(M-20,ph-84,w+40,56); x.fillStyle="#F4F3EA"; x.fillText(t,M,ph-46); }      // Bild von nebenan: auf der Karte genauso deutlich
   let hs=64; x.fillStyle="#F4F3EA"; do font(hs,700,"Grotesk"); while(x.measureText(S.at.head).width>W-2*M&&(hs-=4)>40); x.fillText(fit(S.at.head,W-2*M),M,y); y+=50;
   x.fillStyle="#FFA755"; font(27,400,"DMMono"); const co=point2text(find.p), cw=x.measureText(co).width; x.fillText(co,W-M-cw,y); x.fillStyle="#A9AFAC"; font(29); x.fillText(fit(S.at.land||find.country,W-2*M-cw-30),M,y); y+=42;
   if(S.at.rel){ font(27); x.fillText(fit(S.at.rel,W-2*M),M,y); y+=20; } y+=38;
